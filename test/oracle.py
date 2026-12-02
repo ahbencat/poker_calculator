@@ -101,6 +101,86 @@ def exact_equity(players, board):
     return [e / total for e in eq], total
 
 
+def mixed_equity(players, board, dead=None):
+    """players/board 中 None 为未知槽位：先有序无放回枚举未知手牌的全部填充，
+    再对每组手牌枚举全部公牌组合，所有 (手牌填充, 公牌组合) 等概率平均。
+
+    返回 (per_player [equity, win, tie], 组合总数)。
+    equity 含平局均分；win = 独赢概率；tie = 卷入多人平局的概率。"""
+    hole_slots = [(p, s) for p, h in enumerate(players) for s in range(2) if h[s] is None]
+    board_slots = [i for i, c in enumerate(board) if c is None]
+    known = {c for h in players for c in h if c is not None}
+    known |= {c for c in board if c is not None}
+    if dead:
+        known |= set(dead)
+    deck = [c for c in range(52) if c not in known]
+    P = len(players)
+    eq = [0.0] * P
+    wcnt = [0.0] * P
+    tcnt = [0.0] * P
+    total = [0]
+
+    def deal(idx, remaining):
+        if idx < len(hole_slots):
+            p, s = hole_slots[idx]
+            original = players[p][s]
+            for c in sorted(remaining):
+                players[p][s] = c
+                remaining.discard(c)
+                deal(idx + 1, remaining)
+                remaining.add(c)
+            players[p][s] = original
+            return
+        for combo in itertools.combinations(sorted(remaining), len(board_slots)):
+            full = list(board)
+            for slot, c in zip(board_slots, combo):
+                full[slot] = c
+            scores = [max(score5(list(sub)) for sub in itertools.combinations(h + full, 5))
+                      for h in players]
+            best = max(scores)
+            winners = [i for i, s in enumerate(scores) if s == best]
+            share = 1.0 / len(winners)
+            for i in winners:
+                eq[i] += share
+                if len(winners) == 1:
+                    wcnt[i] += 1.0
+                else:
+                    tcnt[i] += 1.0
+            total[0] += 1
+
+    deal(0, set(deck))
+    n = total[0]
+    return [[eq[i] / n, wcnt[i] / n, tcnt[i] / n] for i in range(P)], n
+
+
+def run_mixed_vectors():
+    """小型 mixed known/unknown 向量（死牌把牌堆缩到 3 张，各 6 个等概率组合）"""
+    cases = [
+        ("M1 转牌半填 AA vs K+随机",
+         [["As", "Ah"], ["Kd", None]],
+         ["2c", "7h", "9d", "Js", None],
+         ["As", "Ah", "Kd", "2c", "7h", "9d", "Js", "Qs", "Qd", "Qc"]),
+        ("M2 转牌半填 含平局",
+         [["As", "Ks"], ["Ah", None]],
+         ["Qd", "Jc", "Tc", "2h", None],
+         ["As", "Ks", "Ah", "Qd", "Jc", "Tc", "2h", "Kc", "2c", "2d"]),
+    ]
+    failures = 0
+    for name, players, board, keep in cases:
+        keep_codes = {parse(x) for x in keep}
+        dead = [c for c in range(52) if c not in keep_codes]
+        pl = [[parse(x) if x is not None else None for x in h] for h in players]
+        bd = [parse(x) if x is not None else None for x in board]
+        stats, n = mixed_equity(pl, bd, dead)
+        got = ["%.6f/%.6f/%.6f" % (s[0], s[1], s[2]) for s in stats]
+        # 守恒与性质：equity 之和为 1；win/tie 非负
+        ok = abs(sum(s[0] for s in stats) - 1.0) < 1e-9 and n == 6
+        print("  %s %s  deals=%d  equity/win/tie=%s" % ("✓" if ok else "✗", name, n, got))
+        if not ok:
+            failures += 1
+    return failures
+
+
 def checksum_5000():
     """前 5000 个字典序 7 张组合的打包评分总和（与 js 测试同一枚举顺序）"""
     c = [0, 1, 2, 3, 4, 5, 6]
@@ -165,6 +245,8 @@ def main():
     failures += run_vectors(VECTORS)
     if full:
         failures += run_vectors(VECTORS_FULL)
+
+    failures += run_mixed_vectors()
 
     print("")
     if failures:

@@ -6,7 +6,8 @@
  * 场景与口径（固定种子可复现；每场景预热后 3 轮取最优）：
  *   评估器吞吐        10 万手互异 7 张牌 × 5 遍/轮
  *   精确枚举          2 / 5 / 10 人翻牌前全已知（页面唯一计算路径）
- *   蒙特卡洛          2 人半填 20 万次；10 人 1 已知 10 万次（引擎 API 路径）
+ *   蒙特卡洛          2 人半填 20 万次；10 人 1 已知 10 万次（joint 基线）
+ *   混合对比          转牌 B=44 / 翻牌 B=990 的 joint vs hybrid 等评估成本对比
  *
  * 项目惯例（CLAUDE.md）：改动热路径前先跑一次留底，改完对比。
  */
@@ -96,7 +97,7 @@ function benchExact(label, players) {
 
 function benchMc(label, players, iters) {
   function once() {
-    var task = Engine.createMcTask(players, [], { seed: 7, minIters: iters, maxIters: iters });
+    var task = Engine.createMcTask(players, [], { seed: 7, minIters: iters, maxIters: iters, budgetMs: Infinity });
     var t0 = performance.now();
     while (!task.runSlice(t0 + 1e9)) {}
     return performance.now() - t0;
@@ -104,6 +105,32 @@ function benchMc(label, players, iters) {
   once(); // 预热
   var ms = bestOf(3, once);
   console.log(label + ms.toFixed(0) + " ms  " + fmt(iters) + " 次  " + (iters / ms).toFixed(0) + "K 次/秒");
+}
+
+/* joint vs hybrid 等评估成本对比：固定工作量（无时间预算/无 SE 停止），
+ * 报告外层样本数、真实评估次数与 SE——不只比较"迭代次数/秒"。 */
+function benchMcSampled(label, players, board, outers, sampling) {
+  function once() {
+    var task = Engine.createMcTask(players, board, {
+      seed: 7, minIters: outers, maxIters: outers,
+      budgetMs: Infinity, seTarget: 0, sampling: sampling,
+    });
+    var t0 = performance.now();
+    while (!task.runSlice(t0 + 1e9)) {}
+    return { ms: performance.now() - t0, r: task.result() };
+  }
+  once(); // 预热
+  var best = null;
+  for (var r = 0; r < 3; r++) {
+    var o = once();
+    if (!best || o.ms < best.ms) best = o;
+  }
+  var ev = best.r.evaluations;
+  console.log(label + best.ms.toFixed(0) + " ms  " + fmt(outers) + " 外层×" +
+    best.r.boardsPerSample + " 公牌  " + fmt(ev) + " 评估  " +
+    (ev / best.ms / 1000).toFixed(1) + "M 评估/秒  equity=" +
+    (best.r.players[0].equity * 100).toFixed(2) + "% ±" +
+    (best.r.players[0].se * 196).toFixed(2) + "%");
 }
 
 function hands(list) {
@@ -124,6 +151,17 @@ function main() {
   for (var i = 0; i < 9; i++) mc10.push([null, null]);
   benchMc("蒙特卡洛 2 人半填     ", [[C("As"), null], [C("Kd"), C("Kc")]], 200000);
   benchMc("蒙特卡洛 10 人 1 已知 ", mc10, 100000);
+
+  // joint vs hybrid 等评估成本对比（转牌 B=44 / 翻牌 B=990）
+  var halfKnown = [[C("As"), null], [C("Kd"), C("Kc")]];
+  var turnBoard = [C("2c"), C("7h"), C("9d"), C("Js")];
+  var flopBoard = [C("2c"), C("7h"), C("9d")];
+  var N_TURN = 20000, B_TURN = 44;   // 混合 2万 外层 = joint 88万 迭代
+  var N_FLOP = 1000, B_FLOP = 990;   // 混合 1千 外层 = joint 99万 迭代
+  benchMcSampled("混合 turn B=44         ", halfKnown, turnBoard, N_TURN, "hybrid");
+  benchMcSampled("joint turn B=44         ", halfKnown, turnBoard, N_TURN * B_TURN, "joint");
+  benchMcSampled("混合 flop B=990         ", halfKnown, flopBoard, N_FLOP, "hybrid");
+  benchMcSampled("joint flop B=990        ", halfKnown, flopBoard, N_FLOP * B_FLOP, "joint");
   console.log("--------------------------------------------");
   if (sink === -1) console.log(""); // 引用 sink
   console.log("正确性由 node test/run_tests.js 覆盖，本脚本只测性能。");

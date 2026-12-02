@@ -58,11 +58,11 @@ No build step, no third-party dependencies (server is Python 3.7+ stdlib).
 ## Testing & Verification
 
 ```bash
-node test/run_tests.js         # 28 tests: hand self-checks, exact vectors V1–V6, MC determinism, composite tasks, dead cards
-python3 test/oracle.py         # Independent naive Python cross-check (fast: checksum + V1/V2)
+node test/run_tests.js         # 43 tests: hand self-checks, exact vectors V1–V6, MC lifecycle/hybrid sampling, dead cards
+python3 test/oracle.py         # Independent naive Python cross-check (fast: checksum + V1/V2 + mixed vectors M1/M2)
 python3 test/oracle.py --full  # Adds preflop vectors V3–V6 (~1–3 minutes)
 python3 test/server_smoke.py   # server.py smoke test: static assets 200 + dotfiles 404
-node test/bench.js             # Performance benchmark (before/after hot-path changes)
+node test/bench.js             # Performance benchmark (incl. joint vs hybrid equal-cost comparison)
 ```
 
 Key verification values (confirmed by dual JS/Python implementations):
@@ -91,7 +91,7 @@ js/engine.js            equity engine (createTask entry: mode selection, exact /
 js/app.js               UI state machine, sliced scheduling (MessageChannel), recalc suppression, bilingual strings
 server.py               static hosting (stdlib; dotfiles blocked; open to LAN by default)
 docs/                   algorithm docs (with flowcharts) + dependency inventory
-test/                   28 Node tests + Python cross-check + server smoke + benchmark
+test/                   43 Node tests + Python cross-check (incl. mixed vectors) + server smoke + benchmark
 ```
 
 ## Technical Highlights
@@ -102,9 +102,12 @@ test/                   28 Node tests + Python cross-check + server smoke + benc
   cannot coexist with quads or a full house within 7 cards
 - **Exact enumeration**: odometer-style combination enumeration (innermost-digit fast
   path), pausable/resumable; time check every 2048 boards
-- **Monte Carlo** (implemented, deactivated as a main mode): partial Fisher–Yates,
-  seedable mulberry32, sample-variance confidence interval, 650ms budget / early stop
-  at SE<0.15%; retained as a tested engine API and used only for the 100ms preview
+- **Monte Carlo** (implemented, deactivated as a main mode): joint pure random
+  sampling (partial Fisher–Yates, seedable mulberry32, outer-sample variance
+  confidence interval, budget/SE/maxIters stop priority) plus an explicit
+  opt-in hybrid conditional sampler (hole sampling + exact board enumeration);
+  completion latching, stop reasons, `evaluations` metadata; retained as a
+  tested engine API and used only for the 100ms preview
 - **Recalc suppression**: keyed on an input signature (participants' hole cards + board);
   signature-preserving actions cost zero recomputation; the last rendered result is
   replayed when player-row DOM is rebuilt
@@ -118,10 +121,18 @@ test/                   28 Node tests + Python cross-check + server smoke + benc
 
 ### Search logic (engine `createMcTask`)
 
-When the MC task runs, each iteration is one randomly sampled deal:
+The MC task first validates its options (`minIters ≤ maxIters`, a positive or
+`Infinity` budget, `seTarget ≥ 0`, `sampling ∈ {auto, joint, hybrid}`), then
+samples according to the sampler. **`iterations` always counts completed outer
+samples** — enumerated boards are never counted as independent samples.
+
+**joint (the default; `auto` always picks joint)** — each outer sample is one
+randomly dealt board runout:
 
 1. **RNG** — `mulberry32`, seedable via `opts.seed` (tests pin a seed for
-   determinism); the default seed mixes `Date.now()` with `Math.random()`.
+   determinism); the default seed mixes `Date.now()` with `Math.random()`,
+   so without an explicit seed win/tie vary slightly between runs (equity on
+   the uniform branch stays exact regardless).
 2. **Partial Fisher–Yates shuffle** — only the first
    `need = unknown hole cards + unknown board cards` entries of the available deck
    are shuffled (known and dead cards are already excluded), which samples exactly
@@ -131,26 +142,39 @@ When the MC task runs, each iteration is one randomly sampled deal:
    the number `w` of winners; each winner accumulates `1/w` equity (division via
    lookup table) and bumps the `win`/`tie` counters. `eq²` is accumulated alongside
    for the sample variance.
-4. **Stopping rules** — `maxIters` is checked every iteration; the rest are checked
-   every 1024 iterations:
-   - hard floor `minIters` = 10,000;
-   - hard cap `maxIters` = 400,000;
-   - time budget `budgetMs` = 650ms;
-   - precision: max standard error across players < 0.15%
-     (SE computed from the sample variance of `eq`).
-5. **Result** — per-player `equity / win / tie / se`; the badge reads
-   `Monte Carlo · N sims · ±X%`.
+4. **Stop priority** (checked at outer boundaries) — `maxIters` is checked every
+   sample; the rest in order: `budgetMs` (counts actual compute time only, and
+   takes precedence over `minIters`) → uniform-random `uniform` reaching
+   `minIters` → max SE across players below `seTarget` (at deterministic
+   checkpoints, every 64 joint outer samples).
+5. **Result** — per-player `equity / win / tie / se` plus additive metadata
+   (`sampling / seed / stopReason / boardsPerSample / boardsEvaluated /
+   evaluations / activeMs`); a completed task is strictly idempotent.
+
+**hybrid (explicit opt-in, `sampling: "hybrid"`)** — an outer sample draws only
+the unknown hole cards, then **exactly enumerates** all `B = C(L−H, K)` board
+combinations from the remaining deck with those holes held fixed, committing the
+conditional mean `X = sum(share)/B` (`eq²` accumulates X², not the mean of
+per-board share² — correlated boards must not be treated as independent samples).
+Slicing may yield mid-enumeration and resume, but an outer sample is committed
+only after all B boards are enumerated. Per-outer-sample variance is lower,
+which suits callers that cap the outer-sample count or need conditional
+estimates; **the equal-cost benchmark shows joint usually achieves lower
+variance** (conditional enumeration divides the outer-sample count by B, and
+board-conditional variance rarely compensates), so `auto` never selects hybrid —
+see the joint-vs-hybrid comparison in `node test/bench.js`.
 
 Two special cases:
 
 - **Fully random table** (no hole cards specified): players are exchangeable, so
   equity is *exactly* `1/P` — a mathematical fact, not an estimate — reported as
-  `uniform: true`; win/tie are averaged across players to reduce noise. The task
-  stops right after `minIters`.
+  `uniform: true` with `se = 0`; win/tie are averaged across players to reduce
+  noise. The task stops right after `minIters` and stays lightweight joint.
 - **100ms preview** — the only MC path the page actually runs: a heavy exact
   enumeration (≥ 500K evaluations, e.g. preflop) first runs the same routine with
   `budgetMs: 100, minIters: 5000, maxIters: 60000` (SE target disabled — capped by
-  iteration count and time only), then hands over to exact enumeration. The preview stays visible
+  iteration count and time only), pinned to joint sampling with the caller's seed
+  forwarded, then hands over to exact enumeration. The preview stays visible
   (`provisional` flag → "Quick preview") until the exact value replaces it.
 
 ### Deactivation logic (why the page never runs MC as its main mode)
@@ -174,9 +198,10 @@ closed by design:
 
 Therefore `classify` returns `"exact"` for every page interaction: the MC **main
 path** and the uniform-random branch are unreachable from the UI. Both are kept as
-**tested engine APIs** — MC determinism, uniform `1/P`, and the budget/SE stopping
-rules are covered by the 28-test suite — so the capability exists for future
-scenarios (partial hands, larger budgets) without code changes.
+**tested engine APIs** — MC determinism, uniform `1/P`, lifecycle/stopping
+contracts, and hybrid-sampling unbiasedness are covered by the 43-test suite — so
+the capability exists for future scenarios (partial hands, larger budgets) without
+code changes.
 
 **Why it was turned off**: Monte Carlo needs enormous iteration counts to approach
 the precision that exact enumeration delivers outright, so its **compute cost is
@@ -184,8 +209,10 @@ too high while the results remain inherently uncertain** (statistical sampling
 error that no fixed iteration count can eliminate). Given that the page always
 has complete hands and exact enumeration fits the budget with **zero sampling
 error**, the MC main mode was disabled — it survives only as the 100ms preview
-(plus test coverage). **Roadmap**: the algorithm implementation will be optimized
-and Monte Carlo fully re-enabled as a main mode in a future iteration.
+(plus test coverage). **The engine has since been reworked**: unified lifecycle
+and stopping semantics, a hybrid conditional-enumeration sampler with its benefit
+boundary measured by benchmark (joint wins at equal evaluator cost, so hybrid is
+explicit opt-in); enabling the page main mode remains future work.
 
 **What the preview estimate is conditioned on**: even the provisional numbers are
 grounded in the actual table state — the picked hole cards and the community cards

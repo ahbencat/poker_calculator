@@ -230,7 +230,27 @@ flowchart TD
 
 触发条件：任一玩家手牌缺失（未知手牌嵌套枚举会组合爆炸——1 张未知 × C(49,5) 已上千万）。
 
-### 6.1 单次迭代
+引擎先经 `normalizeMcOptions` 校验选项，再按 `sampling` 选择采样器。
+**`iterations` 始终表示已完成的外层样本数**，从不把被枚举的公牌当作独立样本。
+
+### 6.1 选项与采样器选择
+
+选项校验（非法值直接抛错）：
+
+- `seed`：可注入 uint32（缺省混合 `Date.now()` 与 `Math.random()`）
+- `minIters`（默认 1 万）≤ `maxIters`（默认 40 万），均为不小于 1 的整数
+- `budgetMs`：正数或 `Infinity`（默认 650ms；`Infinity` 用于固定工作量测试/基准）
+- `seTarget`：非负有限数（默认 0.0015；0 禁用精度停止）
+- `sampling`：`"auto"`（默认）| `"joint"` | `"hybrid"`；显式 `hybrid` 要求
+  同时存在未知手牌与未知公牌
+
+`auto` **恒为 joint**：等评估成本基准（`test/bench.js`）显示 joint 的方差优于
+hybrid——条件公牌枚举把外层样本数压缩了 B 倍，而公牌条件方差很少超过
+(B−1)×手牌条件方差。hybrid 保留为显式 opt-in。
+
+### 6.2 joint：纯随机采样（基线）
+
+一次外层样本 = 一次完整随机发牌（B=1 的退化情形）：
 
 ```mermaid
 flowchart TD
@@ -245,39 +265,85 @@ flowchart TD
   无需每次重建。
 - 已知 1 张 + 随机 1 张的"半填"手牌天然正确：已知张固定，另一张从剩余牌均匀抽出
   （在"对手手牌一无所知"的假设下这是正确处理）。
-- PRNG 为 **mulberry32**，种子可注入（测试确定性）；默认种子来自时间+随机数。
+- PRNG 为 **mulberry32**，种子可注入（测试确定性）。
+- 全随机 uniform、翻牌前大公牌空间、以及页面 100ms 预览均走此路径。
 
-### 6.2 停止条件
+### 6.3 hybrid：手牌抽样 + 公牌条件精确枚举（显式 opt-in）
 
-`maxIters`(40 万) 在每次迭代后精确检查；其余条件每 1024 次迭代批量检查一次
-（`performance.now()` 调用有开销，批量检查使粒度开销 <0.1%）：
+设未知手牌槽数 H、未知公牌槽数 K、抽手牌前可用牌数 L，则条件公牌组合数
+`B = C(L−H, K)`。一次外层样本：
 
-```mermaid
-flowchart TD
-    A{"iters ≥ maxIters(40万) ?"} -->|是| STOP
-    A -->|否| B{"iters < minIters(1万) ?"}
-    B -->|是| CONT[继续]
-    B -->|否| C{"fullyRandom ?"}
-    C -->|是| STOP["停止"]
-    C -->|否| D{"已运行 ≥ budgetMs(650ms) ?"}
-    D -->|是| STOP
-    D -->|否| E{"所有玩家 SE &lt; seTarget(0.15%) ?"}
-    E -->|是| STOP
-    E -->|否| CONT
+1. 只抽 H 张未知手牌（部分 Fisher–Yates，按序填入手牌槽）；
+2. 保持这组手牌不变，枚举剩余牌堆全部 B 个公牌组合
+   （组合下标相对牌堆 offset H，避免复制剩余牌堆）；
+3. 逐公牌 `evaluate7` + `tally` 累计到外层临时数组；
+4. 提交条件均值：`X = sum(share)/B`，win/tie 同理；外层累计
+   `eq += X`、`eq2 += X²`。
+
+统计要点：
+
+- `eq2` 累加**条件均值的平方**，不是逐公牌 share² 的平均——后者把相关公牌
+  误当独立样本（伪重复），会低估方差。
+- SE 按外层样本方差计算（见 6.5），描述的是实际返回的混合估计。
+- deadline 可在公牌枚举中间让出（保存 holes/组合下标/局部累计量，下片继续），
+  但只有完整枚举 B 个公牌才提交外层样本；时间/精度停止同样只在外层边界生效，
+  绝不将局部公牌累计当作条件均值。
+- `iterations` 不变式：`boardsEvaluated = iterations × boardsPerSample`，
+  运行中结果永远不含半个外层样本。
+
+### 6.4 生命周期与停止条件
+
+- **完成闩锁**：完成后 `runSlice()` 只返回 `true`，不再消耗 RNG、修改计数或结果。
+- **完全确定输入**（H=0 且 K=0）：评估一次即完成（stopReason `deterministic`），
+  不重复模拟同一局面。
+- **`budgetMs` 只累计 `runSlice` 内的实际计算时间**，分片间空闲不计。
+- 停止优先级（外层边界检查）：
+
+  1. `deterministic`（H=0 且 K=0）
+  2. `maxIters`（硬上限，逐外层精确检查）
+  3. `budgetMs`（先于 minIters；按完整外层样本粒度，首个样本必须完成）
+  4. `uniform`（全随机达到 `minIters`，equity 已精确无需更多样本）
+  5. `seTarget`（确定性检查点：joint 每 64 个外层样本，hybrid 每个外层边界）
+
+- **时钟检查为自适应批量**（目标约 1ms 一次，16..2048 步，按实测吞吐调整）。
+  时钟检查只控制让出节奏，不影响 RNG 序列与固定工作量下的停止位置；
+  `budgetMs` 停止本身依赖机器速度（不承诺跨运行同样本数），其余停止原因
+  与统计量在固定工作量下跨分片逐位一致。
+- `progress()` 完成 = 1；运行中综合 迭代/maxIters、当前外层公牌进度
+  （hybrid）与有限预算比例，钳制在 1 以下。
+
+### 6.5 统计与结果
+
+SE（标准误）按**外层样本方差**计算而非二项近似——equity 的单次贡献是 1/w
+（0、1/2、1/3…），分布不是二项：
+
+```
+mean = eq[p] / n          // n = 已完成外层样本数（hybrid 时为条件均值）
+var  = (eq2[p] - eq[p]·mean) / (n-1)
+SE   = √(var / n)         // n < 2 时为 Infinity
 ```
 
-- `fullyRandom` 提前停：equity 本就是精确的 1/P，win/tie 只是展示辅助，
-  无需为丢弃的统计量继续烧 CPU（默认页面加载的计算量因此从 ~50ms 降到 ~4ms）。
-- SE（标准误）按**样本方差**计算而非二项近似——equity 的单次贡献是 1/w
-  （0、1/2、1/3…），分布不是二项：
+展示的置信区间为 `±1.96 × max(SE)`。SE 是自适应停止下的实用估计，
+不宣称严格序贯置信区间覆盖率。
 
-  ```
-  mean = eq[p] / n
-  var  = (eq2[p] - eq[p]·mean) / (n-1)      // 样本方差
-  SE   = √(var / n)
-  ```
+MC 结果字段（既有字段不变，新增为附加信息）：
 
-  展示的置信区间为 `±1.96 × max(SE)`（徽标中的 `±0.3%`）。
+| 字段 | 含义 |
+|---|---|
+| `mode` / `iterations` / `players[].{equity,win,tie,se}` | 既有契约（iterations = 外层样本数） |
+| `sampling` | `"joint"` 或 `"hybrid"`（auto 已解析） |
+| `seed` | 实际使用的种子 |
+| `stopReason` | 运行中 `null`；完成后 `deterministic` / `maxIters` / `budgetMs` / `uniform` / `seTarget` |
+| `boardsPerSample` | joint = 1；hybrid = B |
+| `boardsEvaluated` | iterations × boardsPerSample |
+| `evaluations` | boardsEvaluated × 玩家数 |
+| `activeMs` | 实际计算时间（不含分片间空闲） |
+| `uniform` | 全随机时为 true，且 `se = 0`（equity 是精确值） |
+
+### 6.6 预览兼容
+
+`createTask` 的 100ms 重枚举预览固定 `sampling: "joint"`（轻量随机模拟），
+透传调用方 `seed` 与 `deadCards`，保留 `provisional` 标记与最终精确值替换。
 
 ---
 
@@ -291,6 +357,7 @@ flowchart TD
 
 ```
 equity[p] = 1 / P                      （精确值，无模拟误差）
+se[p]     = 0                          （精确值不附带模拟标准误）
 win[p]    = Σq win[q] / (P · iters)    （win/tie 仍模拟估计，
 tie[p]    = Σq tie[q] / (P · iters)     但取玩家间平均——可交换性下
                                         这是同方差的更低方差估计）
@@ -315,7 +382,7 @@ tie[p]    = Σq tie[q] / (P · iters)     但取玩家间平均——可交换�
 | **equity（期望分池份额）** | 单独获胜概率 + 平局均分期望 | 精确 | 估计值（±1.96·SE） |
 | **win（胜）** | 独赢概率 | 精确 | 估计值 |
 | **tie（平）** | 卷入平局的概率 | 精确 | 估计值 |
-| **se** | equity 的标准误 | 无（恒精确） | 样本方差法 |
+| **se** | equity 的标准误 | 无（恒精确） | 外层样本方差法；全随机时 = 0 |
 
 恒等式：`Σ equity = 1`（任何模式、任何输入）——测试中作为守恒检查。
 
@@ -353,8 +420,15 @@ tie[p]    = Σq tie[q] / (P · iters)     但取玩家间平均——可交换�
    "显然正确"写法）逐位一致——任何评分/打包/枚举顺序错误都会改变该值。
 
 3. **守恒与性质测试**：Σ equity = 1（全部模式）、全随机 equity === 1/P（严格相等）、
-   同种子分片恢复与一次性运行逐位一致（精确枚举与 MC 各一）、
-   MC 固定种子 20 万次落在精确值 ±4SE 内。
+   同种子分片恢复与一次性运行逐位一致（精确枚举 / MC joint / MC hybrid 各一，
+   hybrid 特别覆盖公牌枚举中间让出）、MC 固定种子 20 万次落在精确值 ±4SE 内，
+   以及完成闩锁、stopReason、选项校验、progress 等生命周期契约。
+
+4. **mixed known/unknown 对拍**：`test/oracle.py` 的 `mixed_equity` 对少量未知
+   手牌槽做有序无放回枚举 + 逐手牌公牌组合枚举（M1/M2 向量，死牌把牌堆缩到
+   3 张、共 6 个等概率组合，M2 含平局）。JS 侧同场景：引擎 hybrid 固定种子
+   大样本落在穷举精确值 ±4SE 内，并有一段手动重放固定 seed 手牌序列、逐项
+   核对均值与 SE 的确定性测试。
 
 ---
 
@@ -376,5 +450,5 @@ tie[p]    = Σq tie[q] / (P · iters)     但取玩家间平均——可交换�
 | 路径 | 复杂度 | 典型耗时（桌面 / 手机 ≈ 3–5×） |
 |---|---|---|
 | 精确枚举 | O(C(deckSize,k) × P) 次评估 | 2 人翻牌前 ~180ms / ~0.6s |
-| 蒙特卡洛 | min(时间预算 650ms, SE 达标, 40 万次) | 2 人半填 ~400 万次/秒 |
+| 蒙特卡洛 | min(预算 budgetMs, SE 达标, maxIters)，按外层样本计 | 2 人半填 ~540 万次/秒 |
 | 单次评估 | O(1)，零分配，无分支 | ~51ns（1950 万次/秒） |

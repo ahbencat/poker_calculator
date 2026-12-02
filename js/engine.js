@@ -208,51 +208,95 @@
 
   /* ---------- 蒙特卡洛任务 ---------- */
 
-  function createMcTask(players, board, opts) {
+  function mcIntOpt(opts, name, def) {
+    var v = opts[name] != null ? opts[name] : def;
+    if (typeof v !== "number" || !isFinite(v) || v < 1 || v !== Math.floor(v)) {
+      throw new Error(name + " 必须是不小于 1 的整数");
+    }
+    return v;
+  }
+
+  /* 校验并规范化 MC 选项；非法值直接抛错（中文信息，与 Cards.validateInputs 一致） */
+  function normalizeMcOptions(opts) {
     opts = opts || {};
+    var o = {
+      seed: opts.seed != null ? opts.seed >>> 0 : null,
+      minIters: mcIntOpt(opts, "minIters", 10000),
+      maxIters: mcIntOpt(opts, "maxIters", 400000),
+    };
+    if (o.minIters > o.maxIters) {
+      throw new Error("minIters 不能大于 maxIters");
+    }
+    var budget = opts.budgetMs != null ? opts.budgetMs : 650;
+    if (typeof budget !== "number" || (budget !== Infinity && (!(budget > 0) || !isFinite(budget)))) {
+      throw new Error("budgetMs 必须是正数或 Infinity");
+    }
+    o.budgetMs = budget;
+    var se = opts.seTarget != null ? opts.seTarget : 0.0015;
+    if (typeof se !== "number" || !isFinite(se) || se < 0) {
+      throw new Error("seTarget 必须是非负有限数");
+    }
+    o.seTarget = se;
+    var sampling = opts.sampling != null ? opts.sampling : "auto";
+    if (sampling !== "auto" && sampling !== "joint" && sampling !== "hybrid") {
+      throw new Error('sampling 必须是 "auto"、"joint" 或 "hybrid"');
+    }
+    o.sampling = sampling;
+    return o;
+  }
+
+  function createMcTask(players, board, opts) {
+    var o = normalizeMcOptions(opts);
     var p = prepare(players, board, optsDead(opts));
     var P = p.P, holes = p.holes, b = p.b;
     var avail = p.avail, holeSlots = p.holeUnknown, boardSlots = p.boardUnknown;
     var L = avail.length;
-    var holeN = holeSlots.length, boardN = boardSlots.length;
-    var need = holeN + boardN;
+    var H = holeSlots.length, K = boardSlots.length;
+    var need = H + K;
 
     /* 全部玩家手牌未指定 ⇒ 玩家间完全可交换，胜率精确等于 1/P，
      * 与公牌无关。win/tie 仍由模拟估计（对玩家取平均以降噪）。 */
-    var fullyRandom = p.holeUnknown.length === 2 * P;
+    var fullyRandom = H === 2 * P;
+    /* 完全确定输入（无任何未知槽位）：评估一次即完成，不重复模拟同一局面 */
+    var deterministic = H === 0 && K === 0;
 
-    var seed = opts.seed != null ? opts.seed >>> 0 : (Date.now() ^ (Math.random() * 0xFFFFFFFF)) >>> 0;
+    var sampling = o.sampling;
+    if (sampling === "hybrid" && (H === 0 || K === 0)) {
+      throw new Error('sampling="hybrid" 要求同时存在未知手牌与未知公牌');
+    }
+    /* auto 恒为 joint：基准（test/bench.js）显示等评估成本下 joint 的方差
+     * 优于 hybrid——条件公牌枚举把外层样本数压缩了 B 倍，而公牌条件方差
+     * 很少超过 (B−1)×手牌条件方差。hybrid 保留为显式 opt-in：外层样本
+     * 方差更低，适合调用方自行限定外层样本数或需要条件估计的场景。 */
+    if (sampling === "auto") sampling = "joint";
+    var boardsPerSample = sampling === "hybrid" ? nCk(L - H, K) : 1;
+
+    var seed = o.seed != null ? o.seed : (Date.now() ^ (Math.random() * 0xFFFFFFFF)) >>> 0;
     var rng = mulberry32(seed);
-    var minIters = opts.minIters != null ? opts.minIters : 10000;
-    var maxIters = opts.maxIters != null ? opts.maxIters : 400000;
-    var budgetMs = opts.budgetMs != null ? opts.budgetMs : 650;
-    var seTarget = opts.seTarget != null ? opts.seTarget : 0.0015;
+    var minIters = o.minIters, maxIters = o.maxIters;
+    var budgetMs = o.budgetMs, seTarget = o.seTarget;
+    /* SE 检查点的确定性节奏：joint 每 64 个外层样本，hybrid 每个外层边界。
+     * 与自适应时钟批次无关——分片方式不影响固定工作量下的停止位置。 */
+    var seEvery = sampling === "hybrid" ? 1 : 64;
 
-    var iters = 0;
     var eq = new Float64Array(P), eq2 = new Float64Array(P);
     var win = new Float64Array(P), tie = new Float64Array(P);
+    var sampleEq = new Float64Array(P);
+    var sampleWin = new Float64Array(P), sampleTie = new Float64Array(P);
     var scores = new Int32Array(P);
-    var startedAt = 0;
+    var idx = new Int32Array(Math.max(K, 1));
 
-    function iteration() {
-      // 部分偏置 Fisher–Yates：只洗出需要的 need 张，牌堆多重集保持不变
-      for (var i = 0; i < need; i++) {
-        var j = i + ((rng() * (L - i)) | 0);
-        var t = avail[i]; avail[i] = avail[j]; avail[j] = t;
-      }
-      var d = 0, i2;
-      for (i2 = 0; i2 < holeN; i2++) holes[holeSlots[i2]] = avail[d++];
-      for (i2 = 0; i2 < boardN; i2++) b[boardSlots[i2]] = avail[d++];
-      var b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4]; // 每迭代读一次而非每玩家
-      for (var q = 0; q < P; q++) {
-        scores[q] = ev(holes[2 * q], holes[2 * q + 1], b0, b1, b2, b3, b4);
-      }
-      iters++;
-      tally(scores, P, eq, eq2, win, tie);
-    }
+    var iterations = 0;      // 已完成的外层样本数
+    var stopReason = null;
+    var done = false;
+    var activeMs = 0;        // 仅累计 runSlice 内的实际计算时间（扣除分片间空闲）
+    var outerActive = false; // hybrid：存在未提交的外层样本
+    var boardsDone = 0;      // hybrid：当前外层已枚举的公牌数
+    var clockEvery = 64;     // 自适应时钟检查间隔（joint 迭代 / hybrid 公牌步）
+    var sliceStart = 0;
 
     function seOf(q) {
-      var n = iters;
+      var n = iterations;
       if (n < 2) return Infinity;
       var mean = eq[q] / n;
       var variance = (eq2[q] - eq[q] * mean) / (n - 1);
@@ -260,60 +304,224 @@
       return Math.sqrt(variance / n);
     }
 
-    function shouldStop(nowTs) {
-      if (iters < minIters) return false;
-      if (fullyRandom) return true; // equity 已精确（1/P），win/tie 到展示精度即可
-      if (nowTs - startedAt >= budgetMs) return true;
-      var maxSe = 0;
+    function maxSe() {
+      var m = 0;
       for (var q = 0; q < P; q++) {
         var s = seOf(q);
-        if (s > maxSe) maxSe = s;
+        if (s > m) m = s;
       }
-      return maxSe < seTarget;
+      return m;
+    }
+
+    function finish(reason) {
+      done = true;
+      stopReason = reason;
+    }
+
+    /* ---- joint：一次外层样本 = 一次完整随机发牌（B=1，直接进全局累计） ---- */
+
+    function jointOuter() {
+      var i, j, t;
+      for (i = 0; i < need; i++) {
+        j = i + ((rng() * (L - i)) | 0);
+        t = avail[i]; avail[i] = avail[j]; avail[j] = t;
+      }
+      var d = 0;
+      for (i = 0; i < H; i++) holes[holeSlots[i]] = avail[d++];
+      for (i = 0; i < K; i++) b[boardSlots[i]] = avail[d++];
+      var b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4];
+      for (var q = 0; q < P; q++) {
+        scores[q] = ev(holes[2 * q], holes[2 * q + 1], b0, b1, b2, b3, b4);
+      }
+      tally(scores, P, eq, eq2, win, tie); // B=1：X 即单局 share，X² 即 share²
+      iterations++;
+    }
+
+    /* ---- hybrid：抽样未知手牌，条件精确枚举全部公牌组合 ---- */
+
+    function hybridBegin() {
+      var i, j, t;
+      for (i = 0; i < H; i++) {
+        j = i + ((rng() * (L - i)) | 0);
+        t = avail[i]; avail[i] = avail[j]; avail[j] = t;
+      }
+      for (i = 0; i < H; i++) holes[holeSlots[i]] = avail[i];
+      for (i = 0; i < K; i++) idx[i] = i;
+      for (i = 0; i < K; i++) b[boardSlots[i]] = avail[H + idx[i]];
+      for (i = 0; i < P; i++) { sampleEq[i] = 0; sampleWin[i] = 0; sampleTie[i] = 0; }
+      boardsDone = 0;
+      outerActive = true;
+    }
+
+    function hybridEvalBoard() {
+      var b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4];
+      for (var q = 0; q < P; q++) {
+        scores[q] = ev(holes[2 * q], holes[2 * q + 1], b0, b1, b2, b3, b4);
+      }
+      tally(scores, P, sampleEq, null, sampleWin, sampleTie);
+      boardsDone++;
+    }
+
+    /* 推进到下一个公牌组合并同步公牌槽；耗尽返回 false */
+    function hybridAdvance() {
+      if (nextCombination(idx, L - H) < 0) return false;
+      for (var i = 0; i < K; i++) b[boardSlots[i]] = avail[H + idx[i]];
+      return true;
+    }
+
+    /* 提交一个完整外层样本：X = 条件均值（除以 B），eq2 累加 X² 而非逐公牌 share² */
+    function hybridCommit() {
+      var B = boardsPerSample;
+      for (var q = 0; q < P; q++) {
+        var x = sampleEq[q] / B;
+        eq[q] += x;
+        eq2[q] += x * x;
+        win[q] += sampleWin[q] / B;
+        tie[q] += sampleTie[q] / B;
+        sampleEq[q] = 0; sampleWin[q] = 0; sampleTie[q] = 0;
+      }
+      iterations++;
+      outerActive = false;
+      boardsDone = 0;
+    }
+
+    function adaptClock(elapsedMs) {
+      /* 目标约 1ms 检查一次时钟；只影响让出节奏，不影响 RNG 序列
+       * 与固定工作量下的停止位置。 */
+      if (elapsedMs < 0.5) clockEvery = Math.min(2048, clockEvery * 2);
+      else if (elapsedMs > 2) clockEvery = Math.max(16, clockEvery >> 1);
+    }
+
+    /* 外层边界的停止检查。返回停止原因或 null。
+     * 优先级：deterministic → maxIters → budgetMs → uniform → seTarget。 */
+    function boundaryStops(nowMs) {
+      if (deterministic && iterations >= 1) return "deterministic";
+      if (iterations >= maxIters) return "maxIters";
+      var active = activeMs + (nowMs - sliceStart);
+      if (iterations >= 1 && active >= budgetMs) {
+        activeMs = active;
+        return "budgetMs";
+      }
+      if (fullyRandom && iterations >= minIters) return "uniform";
+      if (seTarget > 0 && iterations >= minIters &&
+          (iterations === minIters || (iterations - minIters) % seEvery === 0) &&
+          maxSe() < seTarget) {
+        return "seTarget";
+      }
+      return null;
     }
 
     function runSlice(deadlineTs) {
-      if (startedAt === 0) startedAt = performance.now();
+      if (done) return true; // 完成闩锁：不再消耗 RNG 或修改任何状态
+      sliceStart = performance.now();
       for (;;) {
-        iteration();
-        if (iters >= maxIters) return true; // 精确到达上限（不受批量检查粒度影响）
-        if ((iters & 1023) === 0) {
-          var t = performance.now();
-          if (shouldStop(t)) return true;
-          if (t >= deadlineTs) return false;
+        var t0 = performance.now();
+        var stop = boundaryStops(t0);
+        if (stop) {
+          activeMs += t0 - sliceStart;
+          finish(stop);
+          return true;
+        }
+
+        if (sampling === "joint") {
+          /* 批量跑外层样本；maxIters/uniform/SE 在批内逐样本精确检查，
+           * budget/deadline 在批边界检查（自适应批量控制时钟开销）。 */
+          var u = 0;
+          while (u < clockEvery) {
+            jointOuter();
+            u++;
+            if (deterministic || iterations >= maxIters) break;
+            if (fullyRandom && iterations >= minIters) break;
+            if (seTarget > 0 && iterations >= minIters &&
+                (iterations === minIters || (iterations - minIters) % seEvery === 0)) break;
+          }
+          var t1 = performance.now();
+          adaptClock(t1 - t0);
+          if (t1 >= deadlineTs) {
+            activeMs += t1 - sliceStart;
+            return false;
+          }
+        } else {
+          /* hybrid：推进当前外层样本（可从公牌枚举中间恢复） */
+          if (!outerActive) hybridBegin();
+          var worked = 0;
+          while (worked < clockEvery && boardsDone < boardsPerSample) {
+            hybridEvalBoard();
+            if (!hybridAdvance()) break; // 组合耗尽 → 外层完成
+            worked++;
+          }
+          if (boardsDone >= boardsPerSample) {
+            hybridCommit(); // 只有完整枚举 B 个公牌才提交外层样本
+          }
+          var t2 = performance.now();
+          adaptClock(t2 - t0);
+          if (t2 >= deadlineTs) {
+            activeMs += t2 - sliceStart;
+            return false; // 保存现场（holes/idx/局部累计量），下片继续
+          }
         }
       }
+    }
+
+    function progress() {
+      if (done) return 1;
+      if (iterations === 0 && !outerActive) return 0;
+      var frac = iterations / maxIters;
+      if (outerActive && boardsPerSample > 1) {
+        frac = Math.max(frac, (iterations + boardsDone / boardsPerSample) / maxIters);
+      }
+      if (isFinite(budgetMs) && budgetMs > 0) {
+        frac = Math.max(frac, activeMs / budgetMs);
+      }
+      return Math.min(0.999, frac); // 运行中钳制在 1 以下，完成时跳到 1
+    }
+
+    function result() {
+      if (!done && iterations === 0) return null; // 无完整外层样本 → 无结果
+      var out = [];
+      var q;
+      if (fullyRandom) {
+        // 胜率精确均分 1/P（无模拟误差 → se=0）；win/tie 取玩家间平均降噪
+        var sumWin = 0, sumTie = 0;
+        for (q = 0; q < P; q++) { sumWin += win[q]; sumTie += tie[q]; }
+        for (q = 0; q < P; q++) {
+          out.push({
+            equity: 1 / P,
+            win: sumWin / (P * iterations),
+            tie: sumTie / (P * iterations),
+            se: 0,
+          });
+        }
+      } else {
+        for (q = 0; q < P; q++) {
+          out.push({
+            equity: eq[q] / iterations,
+            win: win[q] / iterations,
+            tie: tie[q] / iterations,
+            se: deterministic ? 0 : seOf(q),
+          });
+        }
+      }
+      var r = {
+        mode: "mc",
+        sampling: sampling,
+        seed: seed,
+        iterations: iterations,
+        boardsPerSample: boardsPerSample,
+        boardsEvaluated: iterations * boardsPerSample,
+        evaluations: iterations * boardsPerSample * P,
+        stopReason: stopReason,
+        activeMs: activeMs,
+        players: out,
+      };
+      if (fullyRandom) r.uniform = true;
+      return r;
     }
 
     return {
       runSlice: runSlice,
-      result: function () {
-        if (iters === 0) return null;
-        var out = [];
-        if (fullyRandom) {
-          // 胜率精确均分 1/P；win/tie 取玩家间平均（可交换性下降噪）
-          var sumWin = 0, sumTie = 0;
-          for (var q1 = 0; q1 < P; q1++) { sumWin += win[q1]; sumTie += tie[q1]; }
-          for (var q2 = 0; q2 < P; q2++) {
-            out.push({
-              equity: 1 / P,
-              win: sumWin / (P * iters),
-              tie: sumTie / (P * iters),
-              se: seOf(q2),
-            });
-          }
-          return { mode: "mc", uniform: true, iterations: iters, players: out };
-        }
-        for (var q = 0; q < P; q++) {
-          out.push({
-            equity: eq[q] / iters,
-            win: win[q] / iters,
-            tie: tie[q] / iters,
-            se: seOf(q),
-          });
-        }
-        return { mode: "mc", iterations: iters, players: out };
-      },
+      progress: progress,
+      result: result,
     };
   }
 
@@ -324,8 +532,11 @@
     if (cls.mode === "mc") return createMcTask(players, board, opts);
     if (cls.exactEvals < PREVIEW_EVALS) return createExactTask(players, board, opts);
     // 重枚举：先出 100ms 蒙特卡洛预览，随后无缝切换到精确枚举
+    // 预览固定走轻量 joint 采样；透传调用方 seed 以支持确定性复现
     var preview = createMcTask(players, board, {
       budgetMs: 100, minIters: 5000, maxIters: 60000, seTarget: 0,
+      sampling: "joint",
+      seed: opts && opts.seed != null ? opts.seed : undefined,
       deadCards: optsDead(opts),
     });
     var main = null;

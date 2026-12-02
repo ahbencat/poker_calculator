@@ -37,7 +37,7 @@ Cookie 与 localStorage（无任何持久化）。
 
 | 工具 | 用途 | 版本要求 |
 |---|---|---|
-| Node.js | `node test/run_tests.js`（28 项测试）；`node test/bench.js`（性能基准） | ≥ 16（依赖全局 `performance`） |
+| Node.js | `node test/run_tests.js`（43 项测试）；`node test/bench.js`（性能基准） | ≥ 16（依赖全局 `performance`） |
 | Python 3 | `test/oracle.py` 独立对拍（仅 `itertools`/`sys`）；`test/server_smoke.py` | ≥ 3.7 |
 
 ## 依赖变更纪律
