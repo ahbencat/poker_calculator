@@ -261,7 +261,7 @@ module.exports = function (ctx) {
   var ev7 = global.Evaluator.evaluate7;
   var TURN_279J = [C("2c"), C("7h"), C("9d"), C("Js")];
 
-  test("选项校验：非法 min/max/预算/SE/采样模式抛错", function () {
+  test("选项校验：非法 seed / min/max/预算/SE/采样模式抛错", function () {
     function expectThrow(fn, name) {
       try { fn(); } catch (e) { return; }
       throw new Error(name + " 未按预期抛错");
@@ -272,6 +272,7 @@ module.exports = function (ctx) {
       { budgetMs: 0 }, { budgetMs: -1 }, { budgetMs: NaN },
       { seTarget: -0.1 }, { seTarget: NaN },
       { sampling: "bogus" },
+      { seed: -1 }, { seed: 4294967296 }, { seed: 1.5 }, { seed: NaN }, { seed: "42" },
     ];
     for (var i = 0; i < bad.length; i++) {
       expectThrow(function (o) {
@@ -285,6 +286,23 @@ module.exports = function (ctx) {
     expectThrow(function () {
       Engine.createMcTask(AA_KK, [], { sampling: "hybrid" });
     }, "hybrid 无未知公牌");
+  });
+
+  test("seed 校验：0 与 uint32 最大值有效并记录在结果中", function () {
+    [0, 4294967295].forEach(function (seed) {
+      var r = finish(Engine.createMcTask(AA_KK, [],
+        { seed: seed, minIters: 5, maxIters: 5, budgetMs: Infinity, seTarget: 0 }));
+      assertEq(r.seed, seed, "结果 seed");
+      assertClose(sumEquity(r), 1, 1e-9, "equity 守恒");
+    });
+  });
+
+  test("createTask 一张已知手牌即启动 MC，所有玩家都有结果", function () {
+    var r = finish(Engine.createTask([[C("As"), null], [null, null]], [],
+      { seed: 9, minIters: 500, maxIters: 500, budgetMs: Infinity, seTarget: 0 }));
+    assertEq(r.mode, "mc", "模式");
+    assertEq(r.players.length, 2, "全部玩家参与");
+    assertClose(sumEquity(r), 1, 1e-9, "equity 守恒");
   });
 
   test("停止原因：maxIters 精确命中", function () {

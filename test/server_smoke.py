@@ -35,7 +35,7 @@ def get(path):
 
 
 failures = 0
-for path in ["/", "/js/app.js", "/js/engine.js", "/js/cards.js",
+for path in ["/", "/js/app.js", "/js/config.js", "/js/engine.js", "/js/cards.js",
              "/js/evaluator.js", "/css/style.css"]:
     status, size = get(path)
     ok = status == 200 and size > 0

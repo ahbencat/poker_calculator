@@ -9,7 +9,7 @@
 
 | 使用的能力 | 说明 | 兼容基线 |
 |---|---|---|
-| 经典 `<script>` + IIFE 全局命名空间 | 刻意不用 ES Modules（`file://` 下被同源策略拦截） | 全部现代浏览器 |
+| 经典 `<script>` + IIFE 全局命名空间 | 刻意不用 ES Modules（`file://` 下被同源策略拦截）；`js/config.js` 也是经典脚本，在 `app.js` 前加载 | 全部现代浏览器 |
 | `performance.now()` | 计算分片与蒙特卡洛预算计时 | 全部现代浏览器 |
 | `MessageChannel` | 计算分片泵（避开 setTimeout 4ms 钳制） | 全部现代浏览器 |
 | `Element.closest()` | 玩家列表/公牌/选牌网格的事件委托 | 全部现代浏览器（不含 IE） |
@@ -19,7 +19,8 @@
 
 **显式不使用**（均为刻意决策，改动前须确认 `file://` 双击可用这一前提）：
 npm 依赖 / 构建打包、ES Modules、Web Worker、CDN 资源、外部字体与图标、
-Cookie 与 localStorage（无任何持久化）。
+Cookie（无任何 Cookie）；localStorage 仅用于界面语言记忆，`randomSeed` 只写在
+`js/config.js` 中、不持久化到浏览器。
 
 ## 服务端（对外提供静态托管）
 
@@ -37,7 +38,7 @@ Cookie 与 localStorage（无任何持久化）。
 
 | 工具 | 用途 | 版本要求 |
 |---|---|---|
-| Node.js | `node test/run_tests.js`（43 项测试）；`node test/bench.js`（性能基准） | ≥ 16（依赖全局 `performance`） |
+| Node.js | `node test/run_tests.js`（45 项测试）；`node test/bench.js`（性能基准） | ≥ 16（依赖全局 `performance`） |
 | Python 3 | `test/oracle.py` 独立对拍（仅 `itertools`/`sys`）；`test/server_smoke.py` | ≥ 3.7 |
 
 ## 依赖变更纪律

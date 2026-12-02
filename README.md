@@ -6,9 +6,9 @@ English | [简体中文](README.zh.md)
 
 **Poker odds / win-rate calculator for Texas Hold'em (NLHE)** — pick hole cards and
 community cards for 2–10 players and get each player's win / tie / lose probabilities
-in real time. Win probabilities come from **exact enumeration** (preflop included,
-no sampling error); the Monte Carlo search is implemented in the engine but
-deactivated on this page. Everything runs 100% in the browser as
+in real time. When every player's hole cards are complete, win probabilities come
+from **exact enumeration** (preflop included, no sampling error); otherwise the
+missing cards are filled by **Monte Carlo** sampling. Everything runs 100% in the browser as
 **vanilla JavaScript** — zero dependencies, no build step, works offline
 (double-click `index.html`). The UI supports both English and Chinese
 (toggle in the top bar).
@@ -21,22 +21,22 @@ deactivated on this page. Everything runs 100% in the browser as
 
 ## Features
 
-- **Add / remove players** (2 min, 10 max); actions that don't change the computation
-  inputs — adding or removing non-participating players, picking a new player's first
-  card — **do not trigger recalculation** and never interrupt a running computation
-- **Calculation gate**: starts once at least 2 players each have both hole cards,
-  regardless of table size; only players with complete hole cards participate
+- **Add / remove players** (2 min, 10 max); once calculation is active, every player
+  participates, so adding/removing players and picking an empty player's first card
+  correctly triggers recalculation
+- **Calculation gate**: selecting any single hole card starts the calculation; an
+  empty table (or board cards only) waits. All players participate — missing hole
+  cards are sampled, while selected cards stay fixed
 - **Exact hole cards**: 52-card picker, used cards are automatically greyed out globally
 - **Optional community cards**: works at any street (flop / turn / river);
   undealt cards are auto-completed
-- **Exact-only computation on the page** (fully automatic):
-  - All participants' hole cards known → **exact enumeration** (including preflop,
+- **Automatic exact / Monte Carlo selection**:
+  - Every player's hole cards complete → **exact enumeration** (including preflop,
     results are exact)
-  - Heavy enumerations (preflop) → a 100ms Monte Carlo preview first, then a seamless
-    swap to the exact result
-  - **Monte Carlo search: implemented but deactivated** — the engine's MC main path
-    and uniform-random branch are kept as tested APIs; page interaction (complete
-    hole cards only) always classifies as exact
+  - Any missing hole card → **Monte Carlo** samples the unknown holes and board cards;
+    the displayed win rate is an estimate with an SE interval
+  - Heavy exact enumerations (preflop) → a 100ms Monte Carlo preview first, then a
+    seamless swap to the exact result
 - **Bilingual UI**: Chinese / English toggle in the top bar; the choice is remembered
 - **Poker table UI**: authentic card faces (portrait white cards with rank top-left,
     suit bottom-right), green felt table with wood-rail community card area;
@@ -55,10 +55,27 @@ python3 server.py 8000 127.0.0.1   # localhost only
 
 No build step, no third-party dependencies (server is Python 3.7+ stdlib).
 
+## Configuration
+
+`js/config.js` is a classic script loaded before `app.js`. Its only setting is
+`randomSeed`:
+
+```js
+var PokerConfig = {
+  randomSeed: null, // null = fresh random seed; 0..4294967295 = fixed RNG sequence
+};
+```
+
+Edit the file and reload the page; invalid values fail with a visible error rather
+than silently falling back to randomness. There is no seed UI or localStorage
+persistence. A fixed seed repeats the RNG sequence for equivalent sampling, but
+the default time/SE stopping policy means final timed run statistics are not
+guaranteed identical across devices or loads.
+
 ## Testing & Verification
 
 ```bash
-node test/run_tests.js         # 43 tests: hand self-checks, exact vectors V1–V6, MC lifecycle/hybrid sampling, dead cards
+node test/run_tests.js         # 45 tests: hand self-checks, exact vectors V1–V6, seed validation, MC lifecycle/hybrid sampling, dead cards
 python3 test/oracle.py         # Independent naive Python cross-check (fast: checksum + V1/V2 + mixed vectors M1/M2)
 python3 test/oracle.py --full  # Adds preflop vectors V3–V6 (~1–3 minutes)
 python3 test/server_smoke.py   # server.py smoke test: static assets 200 + dotfiles 404
@@ -88,10 +105,11 @@ css/style.css           mobile-first styles (poker-table theme, portrait card fa
 js/cards.js             card encoding (rank<<2|suit), input validation (incl. dead cards)
 js/evaluator.js         7-card evaluator (branchless state machine + suit lane counting, ~19.5M evals/s)
 js/engine.js            equity engine (createTask entry: mode selection, exact / Monte Carlo / preview)
-js/app.js               UI state machine, sliced scheduling (MessageChannel), recalc suppression, bilingual strings
+js/config.js            file-only RNG configuration (randomSeed)
+js/app.js               UI state machine, sliced scheduling (MessageChannel), signature-based recalc, bilingual strings
 server.py               static hosting (stdlib; dotfiles blocked; open to LAN by default)
 docs/                   algorithm docs (with flowcharts) + dependency inventory
-test/                   43 Node tests + Python cross-check (incl. mixed vectors) + server smoke + benchmark
+test/                   45 Node tests + Python cross-check (incl. mixed vectors) + server smoke + benchmark
 ```
 
 ## Technical Highlights
@@ -102,14 +120,13 @@ test/                   43 Node tests + Python cross-check (incl. mixed vectors)
   cannot coexist with quads or a full house within 7 cards
 - **Exact enumeration**: odometer-style combination enumeration (innermost-digit fast
   path), pausable/resumable; time check every 2048 boards
-- **Monte Carlo** (implemented, deactivated as a main mode): joint pure random
+- **Monte Carlo** (automatic fallback for missing hole cards): joint pure random
   sampling (partial Fisher–Yates, seedable mulberry32, outer-sample variance
   confidence interval, budget/SE/maxIters stop priority) plus an explicit
   opt-in hybrid conditional sampler (hole sampling + exact board enumeration);
-  completion latching, stop reasons, `evaluations` metadata; retained as a
-  tested engine API and used only for the 100ms preview
-- **Recalc suppression**: keyed on an input signature (participants' hole cards + board);
-  signature-preserving actions cost zero recomputation; the last rendered result is
+  completion latching, stop reasons, `evaluations` metadata; also used for the 100ms preview
+- **Recalc suppression**: keyed on an input signature (all players' hole-card slots
+  + board); unchanged inputs cost zero recomputation; the last rendered result is
   replayed when player-row DOM is rebuilt
 - **Responsive UI**: computation runs in 12ms slices yielded via MessageChannel
   (avoids the setTimeout 4ms clamp); heavy preflop enumerations keep showing the preview
@@ -117,7 +134,7 @@ test/                   43 Node tests + Python cross-check (incl. mixed vectors)
 - **file:// compatible**: deliberately avoids ES Modules, Workers and any third-party
   dependencies (blocked by same-origin policy over file://)
 
-## Monte Carlo: search logic & deactivation
+## Monte Carlo: search logic and page modes
 
 ### Search logic (engine `createMcTask`)
 
@@ -170,49 +187,38 @@ Two special cases:
   equity is *exactly* `1/P` — a mathematical fact, not an estimate — reported as
   `uniform: true` with `se = 0`; win/tie are averaged across players to reduce
   noise. The task stops right after `minIters` and stays lightweight joint.
-- **100ms preview** — the only MC path the page actually runs: a heavy exact
+- **100ms preview** — a heavy exact
   enumeration (≥ 500K evaluations, e.g. preflop) first runs the same routine with
   `budgetMs: 100, minIters: 5000, maxIters: 60000` (SE target disabled — capped by
   iteration count and time only), pinned to joint sampling with the caller's seed
   forwarded, then hands over to exact enumeration. The preview stays visible
   (`provisional` flag → "Quick preview") until the exact value replaces it.
 
-### Deactivation logic (why the page never runs MC as its main mode)
+### How the page selects a mode
 
-The mode decision in `Engine.createTask` / `classify`:
+The mode decision in `Engine.createTask` / `classify` is unchanged:
 
 ```
 mode = unknownHoles === 0 && exactEvals <= 6,000,000 ? "exact" : "mc"
 ```
 
-The page can only reach the `"mc"` branch if one of two doors opens — both are
-closed by design:
+`app.js` waits until **any hole card is selected** (an empty or board-only table
+does not compute), then passes **all** players to `createTask`:
 
-1. **Missing hole cards cannot occur**: the UI calculation gate
-   (`completeIndexes()` in app.js) only admits players who have already picked
-   *both* hole cards, so `unknownHoles` is always 0.
-2. **The exact budget cannot be exceeded**: the heaviest page-reachable input is
-   4 players preflop — `C(44,5) × 4 = 4,344,032` evaluations, the maximum over all
-   2–10 players × all streets — comfortably below the 6,000,000 fuse
-   (`EXACT_BUDGET`).
+- All hole-card slots complete → `unknownHoles === 0`, so exact enumeration is
+  selected, including the 100ms preview → exact swap for heavy preflop inputs.
+  The heaviest all-complete page input is 4 players preflop (`C(44,5) × 4 =
+  4,344,032` evaluations), below the 6,000,000 fuse.
+- Any hole-card slot missing (including a completely empty player) → MC samples
+  the unknown holes and board cards; all players get results. Selected cards stay
+  fixed and are excluded from the sample deck by `prepare()`.
+- The fully random `uniform` branch stays an engine API: the UI always has at
+  least one known hole card before it starts, so no empty-table 50/50 page mode
+  is exposed.
 
-Therefore `classify` returns `"exact"` for every page interaction: the MC **main
-path** and the uniform-random branch are unreachable from the UI. Both are kept as
-**tested engine APIs** — MC determinism, uniform `1/P`, lifecycle/stopping
-contracts, and hybrid-sampling unbiasedness are covered by the 43-test suite — so
-the capability exists for future scenarios (partial hands, larger budgets) without
-code changes.
-
-**Why it was turned off**: Monte Carlo needs enormous iteration counts to approach
-the precision that exact enumeration delivers outright, so its **compute cost is
-too high while the results remain inherently uncertain** (statistical sampling
-error that no fixed iteration count can eliminate). Given that the page always
-has complete hands and exact enumeration fits the budget with **zero sampling
-error**, the MC main mode was disabled — it survives only as the 100ms preview
-(plus test coverage). **The engine has since been reworked**: unified lifecycle
-and stopping semantics, a hybrid conditional-enumeration sampler with its benefit
-boundary measured by benchmark (joint wins at equal evaluator cost, so hybrid is
-explicit opt-in); enabling the page main mode remains future work.
+MC results are estimates (with ±SE), unlike exact enumeration; the 45-test suite
+covers MC determinism, uniform `1/P`, lifecycle/stopping contracts, and hybrid
+unbiasedness. The seed used by the page is controlled only by `js/config.js`.
 
 **What the preview estimate is conditioned on**: even the provisional numbers are
 grounded in the actual table state — the picked hole cards and the community cards

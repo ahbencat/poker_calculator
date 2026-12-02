@@ -216,11 +216,21 @@
     return v;
   }
 
+  /* seed 显式校验：null/undefined 表示自动随机，固定值必须是 uint32 整数 */
+  function mcSeedOpt(seed) {
+    if (seed == null) return null;
+    if (typeof seed !== "number" || !isFinite(seed) || seed < 0 ||
+        seed > 0xFFFFFFFF || seed !== Math.floor(seed)) {
+      throw new Error("seed 必须是 0..4294967295 的整数");
+    }
+    return seed;
+  }
+
   /* 校验并规范化 MC 选项；非法值直接抛错（中文信息，与 Cards.validateInputs 一致） */
   function normalizeMcOptions(opts) {
     opts = opts || {};
     var o = {
-      seed: opts.seed != null ? opts.seed >>> 0 : null,
+      seed: mcSeedOpt(opts.seed),
       minIters: mcIntOpt(opts, "minIters", 10000),
       maxIters: mcIntOpt(opts, "maxIters", 400000),
     };
