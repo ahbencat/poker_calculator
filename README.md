@@ -57,25 +57,28 @@ No build step, no third-party dependencies (server is Python 3.7+ stdlib).
 
 ## Configuration
 
-`js/config.js` is a classic script loaded before `app.js`. Its only setting is
-`randomSeed`:
+`js/config.js` is a classic script loaded before `app.js`. It supplies the
+initial state of the header controls, not runtime settings:
 
 ```js
 var PokerConfig = {
-  randomSeed: null, // null = fresh random seed; 0..4294967295 = fixed RNG sequence
+  fixedSeedDefault: true, // initial state of the "Fixed seed" checkbox
+  randomSeed: 1025,       // initial seed, integer in 0..4294967295
 };
 ```
 
-Edit the file and reload the page; invalid values fail with a visible error rather
-than silently falling back to randomness. There is no seed UI or localStorage
-persistence. A fixed seed repeats the RNG sequence for equivalent sampling, but
-the default time/SE stopping policy means final timed run statistics are not
-guaranteed identical across devices or loads.
+Reload to restore these defaults. The header has a **Fixed seed** checkbox and a
+seed number field; settings are not persisted across reloads. When the checkbox
+is on, every calculation runs a fixed 50,000 simulations with the chosen seed:
+identical inputs then give bitwise-identical results. When it is off, the seed
+is fresh each task and the usual time/SE stopping policy applies. An invalid
+seed shows a visible error and blocks calculation rather than silently falling
+back to randomness. Exact enumeration (all hole cards known) is unaffected.
 
 ## Testing & Verification
 
 ```bash
-node test/run_tests.js         # 45 tests: hand self-checks, exact vectors V1–V6, seed validation, MC lifecycle/hybrid sampling, dead cards
+node test/run_tests.js         # 46 tests: hand self-checks, exact vectors V1–V6, seed validation, MC lifecycle/hybrid sampling, dead cards
 python3 test/oracle.py         # Independent naive Python cross-check (fast: checksum + V1/V2 + mixed vectors M1/M2)
 python3 test/oracle.py --full  # Adds preflop vectors V3–V6 (~1–3 minutes)
 python3 test/server_smoke.py   # server.py smoke test: static assets 200 + dotfiles 404
@@ -105,7 +108,7 @@ css/style.css           mobile-first styles (poker-table theme, portrait card fa
 js/cards.js             card encoding (rank<<2|suit), input validation (incl. dead cards)
 js/evaluator.js         7-card evaluator (branchless state machine + suit lane counting, ~19.5M evals/s)
 js/engine.js            equity engine (createTask entry: mode selection, exact / Monte Carlo / preview)
-js/config.js            file-only RNG configuration (randomSeed)
+js/config.js            defaults for the header fixed-seed controls
 js/app.js               UI state machine, sliced scheduling (MessageChannel), signature-based recalc, bilingual strings
 server.py               static hosting (stdlib; dotfiles blocked; open to LAN by default)
 docs/                   algorithm docs (with flowcharts) + dependency inventory
@@ -218,7 +221,7 @@ does not compute), then passes **all** players to `createTask`:
 
 MC results are estimates (with ±SE), unlike exact enumeration; the 45-test suite
 covers MC determinism, uniform `1/P`, lifecycle/stopping contracts, and hybrid
-unbiasedness. The seed used by the page is controlled only by `js/config.js`.
+unbiasedness. The seed used by the page is controlled by the header controls, whose defaults come from `js/config.js`.
 
 **What the preview estimate is conditioned on**: even the provisional numbers are
 grounded in the actual table state — the picked hole cards and the community cards

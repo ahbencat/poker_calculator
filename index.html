@@ -11,6 +11,10 @@
   <header class="topbar">
     <h1 id="h1Title">德州扑克胜率计算器</h1>
     <span id="modeBadge" class="badge" aria-live="polite">—</span>
+    <div class="seed-controls">
+      <label id="seedToggleLabel" class="seed-label"><input id="seedToggle" type="checkbox" checked> <span id="seedToggleText">固定种子</span></label>
+      <input id="seedInput" class="seed-input" type="number" min="0" max="4294967295" step="1" value="1025" aria-label="随机种子">
+    </div>
     <button id="langToggle" class="lang-btn" type="button" aria-label="Switch language">EN</button>
   </header>
 

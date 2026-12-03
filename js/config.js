@@ -1,17 +1,18 @@
 /* config.js — 页面运行配置（经典脚本，file:// 兼容）
  *
- * randomSeed：
- *   null — 每个新任务自动生成随机种子（默认）；
- *   0..4294967295 的整数 — 固定随机序列。修改本文件并刷新页面后生效。
+ * fixedSeedDefault：页面「固定种子」开关的初始状态。
+ * randomSeed：种子输入框的初始值，必须是 0..4294967295 的整数。
  *
- * 固定 seed 只固定随机序列；MC 仍按时间/SE/迭代上限停止，
- * 不同设备或负载下的最终迭代数与数值仍可能略有差异。
+ * 开关开启时每次计算固定跑 5 万次模拟（种子 + 次数都固定），
+ * 相同输入的结果逐位可复现；关闭时按时间/SE 停止，种子每次随机。
+ * 这两个值只提供页面默认值，运行时可在标题栏修改；刷新后恢复默认值。
  */
 (function (global) {
   "use strict";
 
   var PokerConfig = {
-    randomSeed: null,
+    fixedSeedDefault: true,
+    randomSeed: 1025,
   };
 
   global.PokerConfig = PokerConfig;

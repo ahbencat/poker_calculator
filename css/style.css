@@ -95,6 +95,47 @@ button {
 
 .lang-btn:active { background: rgba(255, 255, 255, 0.12); }
 
+.seed-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.seed-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.seed-label input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #4caf50;
+}
+
+.seed-input {
+  width: 88px;
+  min-height: 32px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 13px;
+}
+
+.seed-input:disabled { opacity: 0.4; }
+
+@media (max-width: 600px) {
+  .topbar { flex-wrap: wrap; gap: 8px 12px; }
+  .topbar h1 { flex: 1 1 100%; }
+}
+
 /* ---------- 主体 ---------- */
 
 .container {

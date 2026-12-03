@@ -131,6 +131,23 @@ module.exports = function (ctx) {
     }
   });
 
+  test("页面固定模式：createTask 同种子 + 固定 5 万次逐位可复现", function () {
+    var players = [[C("As"), null], [C("Ks"), null]];
+    var opts = { seed: 1025, minIters: 50000, maxIters: 50000, budgetMs: Infinity, seTarget: 0 };
+    var a = finish(Engine.createTask(players, [], opts));
+    var b = finish(Engine.createTask(players, [], opts), 0);
+    assertEq(a.mode, "mc", "模式");
+    assertEq(a.seed, 1025, "记录的种子");
+    assertEq(a.iterations, 50000, "迭代次数");
+    assertEq(a.stopReason, "maxIters", "按固定次数停止");
+    assertEq(b.iterations, a.iterations, "两次迭代次数一致");
+    for (var i = 0; i < a.players.length; i++) {
+      assertEq(b.players[i].equity, a.players[i].equity, "玩家 " + (i + 1) + " equity 逐位一致");
+      assertEq(b.players[i].win, a.players[i].win, "玩家 " + (i + 1) + " win 逐位一致");
+      assertEq(b.players[i].tie, a.players[i].tie, "玩家 " + (i + 1) + " tie 逐位一致");
+    }
+  });
+
   test("MC 统计：固定种子 20 万次，AA vs KK 落在精确值 ±4SE 内", function () {
     var r = finish(Engine.createMcTask(AA_KK, [], { seed: 12345, minIters: 200000, maxIters: 200000, budgetMs: Infinity }));
     assertEq(r.iterations, 200000, "迭代次数");

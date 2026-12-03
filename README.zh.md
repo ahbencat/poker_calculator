@@ -47,22 +47,24 @@ python3 server.py 8000 127.0.0.1   # 仅本机可访问
 
 ## 配置
 
-`js/config.js` 是在 `app.js` 之前加载的经典脚本，唯一配置项是 `randomSeed`：
+`js/config.js` 是在 `app.js` 之前加载的经典脚本，提供标题栏控件的初始值：
 
 ```js
 var PokerConfig = {
-  randomSeed: null, // null = 每次随机；0..4294967295 的整数 = 固定随机序列
+  fixedSeedDefault: true, // "固定种子"开关的初始状态
+  randomSeed: 1025,       // 种子初始值，0..4294967295 的整数
 };
 ```
 
-修改文件后刷新页面生效；非法值会显示明确错误，不会静默退回随机。页面没有 seed
-输入框，也不用 localStorage 持久化。固定 seed 只固定随机序列；默认的时间/SE
-停止策略不保证不同设备或负载下最终数值逐位一致。
+刷新页面可恢复这些默认值。标题栏有「固定种子」开关和种子输入框，设置不写入
+localStorage。开关打开时每次计算固定模拟 5 万次，相同输入的结果逐位一致；关闭时
+种子每次随机并按时间/SE 停止。非法种子会显示明确错误并阻止计算。所有手牌齐全时
+的精确枚举不受影响。
 
 ## 测试与验证
 
 ```bash
-node test/run_tests.js         # 45 项测试：牌型自检、精确向量 V1–V6、seed 校验、MC 生命周期/混合采样、死牌等
+node test/run_tests.js         # 46 项测试：牌型自检、精确向量 V1–V6、seed 校验、MC 生命周期/混合采样、死牌等
 python3 test/oracle.py         # Python 独立朴素实现对拍（快速：校验和 + V1/V2 + mixed 向量 M1/M2）
 python3 test/oracle.py --full  # 追加翻牌前向量 V3–V6（约 1–3 分钟）
 python3 test/server_smoke.py   # server.py 冒烟：静态资源 200 + 点文件 404
@@ -95,7 +97,7 @@ js/config.js            文件式随机配置（randomSeed）
 js/app.js               UI 状态机、分片调度（MessageChannel）、输入签名重算、中英双语文案
 server.py               静态托管（标准库；屏蔽点文件；默认对局域网开放）
 docs/                   算法文档（含流程图）+ 依赖清单
-test/                   45 项 Node 测试 + Python 对拍（含 mixed 向量）+ 服务器冒烟 + 性能基准
+test/                   46 项 Node 测试 + Python 对拍（含 mixed 向量）+ 服务器冒烟 + 性能基准
 ```
 
 ## 技术要点
@@ -180,9 +182,9 @@ mode = unknownHoles === 0 && exactEvals <= 6,000,000 ? "exact" : "mc"
 - 全随机 `uniform` 分支仍是引擎 API：页面计算前至少有一张已知手牌，因此不会
   暴露“空桌 50/50”的页面模式。
 
-MC 结果是带 ±SE 的估计，精确枚举则零抽样误差。45 项测试覆盖 MC 确定性、
-全随机 `1/P`、生命周期/停止契约与混合采样无偏性；页面使用的 seed 仅由
-`js/config.js` 控制。
+MC 结果是带 ±SE 的估计，精确枚举则零抽样误差。46 项测试覆盖 MC 确定性、
+全随机 `1/P`、生命周期/停止契约与混合采样无偏性；页面使用的 seed 由标题栏控件控制，默认值来自
+`js/config.js`。
 
 **预估胜率以什么为条件**：即使是带 `provisional` 标记的临时数字，也是以牌桌上的
 实际状态为输入——已选的手牌与已发的公牌都是**固定**条件。每次预览迭代保持它们
