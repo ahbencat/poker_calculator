@@ -37,21 +37,56 @@ missing cards are filled by **Monte Carlo** sampling. Everything runs 100% in th
     the displayed win rate is an estimate with an SE interval
   - Heavy exact enumerations (preflop) → a 100ms Monte Carlo preview first, then a
     seamless swap to the exact result
+- **Reproducible Monte Carlo**: the header has a **Fixed seed** switch (on by
+  default) and a **Monte Carlo random seed** field (default 1025). With the switch
+  on, every Monte Carlo calculation runs exactly 50,000 simulations, so the same
+  input always gives the same numbers; switch it off for a fresh random seed and
+  time/accuracy-based stopping
 - **Bilingual UI**: Chinese / English toggle in the top bar; the choice is remembered
 - **Poker table UI**: authentic card faces (portrait white cards with rank top-left,
     suit bottom-right), green felt table with wood-rail community card area;
     mobile-portrait first (single column, bottom-sheet card picker, ≥44px touch targets)
 
+## Screenshots
+
+| Desktop | Mobile |
+|---|---|
+| ![Desktop layout: A♠A♥ vs K♦K♠ on a 2♣ 7♥ 9♦ flop](docs/desktop-en.jpg) | ![Mobile layout of the same hand](docs/mobile-en.jpg) |
+
 ## Running
 
-```bash
-# Option 1: static hosting (recommended; phones can access via LAN)
-python3 server.py            # default 0.0.0.0:8000, prints the LAN address
-python3 server.py 9000       # custom port
-python3 server.py 8000 127.0.0.1   # localhost only
+The recommended way is to hand the job to a coding agent (Claude Code, Codex,
+etc.): you fetch the code, then tell the agent to start it.
 
-# Option 2: just double-click index.html (works over file://)
+**1. Get the code**
+
+```bash
+git clone https://github.com/ahbencat/poker_calculator.git
+cd poker_calculator
 ```
+
+(Or download the ZIP from the repository page and unpack it.)
+
+**2. Ask the agent to run it**
+
+Start your agent in that folder (`claude` for Claude Code, `codex` for Codex)
+and paste:
+
+```text
+This folder is a zero-dependency static Texas Hold'em equity calculator
+(plain HTML/JS, no build step, nothing to install).
+Run `python3 server.py 8000 127.0.0.1` from this folder in the background,
+confirm http://127.0.0.1:8000/ returns the page, then open that URL in my browser.
+```
+
+**Without an agent**
+
+```bash
+python3 server.py 8000 127.0.0.1   # then open http://127.0.0.1:8000/
+python3 server.py                  # 0.0.0.0:8000; phones can access it over the LAN
+```
+
+Or just double-click `index.html` (works over `file://`).
 
 No build step, no third-party dependencies (server is Python 3.7+ stdlib).
 
@@ -68,7 +103,8 @@ var PokerConfig = {
 ```
 
 Reload to restore these defaults. The header has a **Fixed seed** checkbox and a
-seed number field; settings are not persisted across reloads. When the checkbox
+seed number field labelled **Monte Carlo random seed**; settings are not persisted
+across reloads. When the checkbox
 is on, every calculation runs a fixed 50,000 simulations with the chosen seed:
 identical inputs then give bitwise-identical results. When it is off, the seed
 is fresh each task and the usual time/SE stopping policy applies. An invalid
@@ -111,8 +147,8 @@ js/engine.js            equity engine (createTask entry: mode selection, exact /
 js/config.js            defaults for the header fixed-seed controls
 js/app.js               UI state machine, sliced scheduling (MessageChannel), signature-based recalc, bilingual strings
 server.py               static hosting (stdlib; dotfiles blocked; open to LAN by default)
-docs/                   algorithm docs (with flowcharts) + dependency inventory
-test/                   45 Node tests + Python cross-check (incl. mixed vectors) + server smoke + benchmark
+docs/                   algorithm docs (with flowcharts) + dependency inventory + screenshots
+test/                   46 Node tests + Python cross-check (incl. mixed vectors) + server smoke + benchmark
 ```
 
 ## Technical Highlights
@@ -129,7 +165,7 @@ test/                   45 Node tests + Python cross-check (incl. mixed vectors)
   opt-in hybrid conditional sampler (hole sampling + exact board enumeration);
   completion latching, stop reasons, `evaluations` metadata; also used for the 100ms preview
 - **Recalc suppression**: keyed on an input signature (all players' hole-card slots
-  + board); unchanged inputs cost zero recomputation; the last rendered result is
+  + board + fixed-seed switch and seed); unchanged inputs cost zero recomputation; the last rendered result is
   replayed when player-row DOM is rebuilt
 - **Responsive UI**: computation runs in 12ms slices yielded via MessageChannel
   (avoids the setTimeout 4ms clamp); heavy preflop enumerations keep showing the preview
@@ -219,7 +255,7 @@ does not compute), then passes **all** players to `createTask`:
   least one known hole card before it starts, so no empty-table 50/50 page mode
   is exposed.
 
-MC results are estimates (with ±SE), unlike exact enumeration; the 45-test suite
+MC results are estimates (with ±SE), unlike exact enumeration; the 46-test suite
 covers MC determinism, uniform `1/P`, lifecycle/stopping contracts, and hybrid
 unbiasedness. The seed used by the page is controlled by the header controls, whose defaults come from `js/config.js`.
 
