@@ -55,38 +55,15 @@ missing cards are filled by **Monte Carlo** sampling. Everything runs 100% in th
 
 ## Running
 
-The recommended way is to hand the job to a coding agent (Claude Code, Codex,
-etc.): you fetch the code, then tell the agent to start it.
-
-**1. Get the code**
-
-```bash
-git clone https://github.com/ahbencat/poker_calculator.git
-cd poker_calculator
-```
-
-(Or download the ZIP from the repository page and unpack it.)
-
-**2. Ask the agent to run it**
-
-Start your agent in that folder (`claude` for Claude Code, `codex` for Codex)
-and paste:
+Hand the repository URL to an agent (Claude Code, Codex, …) and let it clone and
+run the project:
 
 ```text
-This folder is a zero-dependency static Texas Hold'em equity calculator
-(plain HTML/JS, no build step, nothing to install).
-Run `python3 server.py 8000 127.0.0.1` from this folder in the background,
-confirm http://127.0.0.1:8000/ returns the page, then open that URL in my browser.
+Clone https://github.com/ahbencat/poker_calculator.git and get it running.
 ```
 
-**Without an agent**
-
-```bash
-python3 server.py 8000 127.0.0.1   # then open http://127.0.0.1:8000/
-python3 server.py                  # 0.0.0.0:8000; phones can access it over the LAN
-```
-
-Or just double-click `index.html` (works over `file://`).
+Without an agent, double-click `index.html`, or run `python3 server.py` and open
+`http://127.0.0.1:8000/`.
 
 No build step, no third-party dependencies (server is Python 3.7+ stdlib).
 

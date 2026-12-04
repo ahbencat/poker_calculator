@@ -43,36 +43,14 @@
 
 ## 运行
 
-推荐把启动这件事交给编程 agent（Claude Code、Codex 等）：你负责拉取代码，
-然后让 agent 把它跑起来。
-
-**1. 获取代码**
-
-```bash
-git clone https://github.com/ahbencat/poker_calculator.git
-cd poker_calculator
-```
-
-（也可以在仓库页面下载 ZIP 后解压。）
-
-**2. 让 agent 运行**
-
-在这个目录里启动 agent（Claude Code 用 `claude`，Codex 用 `codex`），然后粘贴：
+把这个仓库地址交给 agent（Claude Code、Codex 等），让它拉取代码并跑起来：
 
 ```text
-这个目录是一个零依赖的静态德州扑克胜率计算器（纯 HTML/JS，无需构建，无需安装任何东西）。
-请在本目录后台运行 `python3 server.py 8000 127.0.0.1`，
-确认 http://127.0.0.1:8000/ 能返回页面，然后在浏览器中打开这个地址。
+帮我把 https://github.com/ahbencat/poker_calculator.git clone 下来并跑起来
 ```
 
-**不用 agent，自己运行**
-
-```bash
-python3 server.py 8000 127.0.0.1   # 然后浏览器打开 http://127.0.0.1:8000/
-python3 server.py                  # 监听 0.0.0.0:8000，手机可通过局域网访问
-```
-
-或者直接双击 `index.html`（`file://` 协议同样可用）。
+不用 agent 时，也可以直接双击 `index.html`，或运行 `python3 server.py` 后访问
+`http://127.0.0.1:8000/`。
 
 无任何构建步骤与第三方依赖（服务器为 Python 3.7+ 标准库）。
 
